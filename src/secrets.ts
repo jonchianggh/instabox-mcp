@@ -11,7 +11,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { api } from "./instabox.js";
+import { api, machinePath } from "./instabox.js";
 
 const text = (data: unknown) => ({
   content: [{ type: "text" as const, text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }],
@@ -38,7 +38,7 @@ async function orgId(explicit?: string): Promise<string> {
 }
 
 const o = async (id?: string) => `/v1/orgs/${encodeURIComponent(await orgId(id))}/secrets`;
-const m = (id: string) => `/v1/machines/${encodeURIComponent(id)}/secrets`;
+const m = async (id: string) => `${await machinePath(id)}/secrets`;
 
 export const secretName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/).describe("Environment-variable style name, e.g. OPENAI_API_KEY");
 const orgArg = z.string().optional().describe("Org ID; defaults to the API key's org");
@@ -99,7 +99,7 @@ export function registerSecretTools(server: McpServer) {
     description: "Which Secrets a machine has selected, and whether the proxy and the machine have applied them.",
     inputSchema: { id: z.string().describe("Machine ID (m_...) or name") },
     annotations: readOnly,
-  }, handler(({ id }) => api("GET", m(id))));
+  }, handler(async ({ id }) => api("GET", await m(id))));
 
   server.registerTool("set_machine_secrets", {
     description: "Choose which existing org Secrets a machine gets. Each field you pass replaces that whole list; omit a field to keep it. Then call refresh_machine_secrets on a running machine.",
@@ -109,14 +109,14 @@ export function registerSecretTools(server: McpServer) {
       envSecrets: envSelection.optional(),
     },
     annotations: { idempotentHint: true, openWorldHint: true },
-  }, handler(({ id, secrets, envSecrets }) => {
+  }, handler(async ({ id, secrets, envSecrets }) => {
     if (secrets === undefined && envSecrets === undefined) throw new Error("Pass secrets and/or envSecrets.");
-    return api("PATCH", m(id), { body: { ...(secrets !== undefined ? { secrets } : {}), ...(envSecrets !== undefined ? { envSecrets } : {}) } });
+    return api("PATCH", await m(id), { body: { ...(secrets !== undefined ? { secrets } : {}), ...(envSecrets !== undefined ? { envSecrets } : {}) } });
   }));
 
   server.registerTool("refresh_machine_secrets", {
     description: "Push the current Secret selections into a running machine (env values, proxy placeholders, CA). Already running processes must restart to see new env values.",
     inputSchema: { id: z.string().describe("Machine ID (m_...) or name") },
     annotations: { openWorldHint: true },
-  }, handler(({ id }) => api("POST", m(id))));
+  }, handler(async ({ id }) => api("POST", await m(id))));
 }

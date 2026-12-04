@@ -1,6 +1,6 @@
 {
   "name": "instabox-mcp",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Remote MCP server for InstaBox cloud machines, with built-in single-user OAuth",
   "type": "module",
   "main": "dist/index.js",

@@ -5,11 +5,10 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { api } from "./instabox.js";
+import { api, machinePath } from "./instabox.js";
 import { config } from "./config.js";
 
 const DISPLAY = ":1";
-const m = (id: string) => `/v1/machines/${encodeURIComponent(id)}`;
 const idArg = z.string().describe("Machine ID (m_...) or name");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -18,14 +17,14 @@ interface ExecResult { stdout: string; stderr: string; exitCode: number; timedOu
 interface DesktopState { installed?: boolean; installing?: boolean; running?: boolean; failed?: boolean; log?: string; [k: string]: unknown }
 
 async function run(id: string, cmd: string, stdin?: string, timeoutSeconds = 30): Promise<ExecResult> {
-  const r = await api<ExecResult>("POST", `${m(id)}/exec`, {
+  const r = await api<ExecResult>("POST", `${await machinePath(id)}/exec`, {
     body: { cmd: `export DISPLAY=${DISPLAY}; ${cmd}`, stdin, timeoutSeconds },
   });
   if (r.exitCode !== 0) throw new Error(`Desktop command failed (exit ${r.exitCode}): ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
   return r;
 }
 
-const desktop = (id: string, body: Record<string, unknown>) => api<DesktopState>("POST", `${m(id)}/desktop`, { body });
+const desktop = async (id: string, body: Record<string, unknown>) => api<DesktopState>("POST", `${await machinePath(id)}/desktop`, { body });
 
 const KEYS: Record<string, string> = {
   enter: "Return", return: "Return", esc: "Escape", escape: "Escape", tab: "Tab", space: "space",
@@ -225,7 +224,7 @@ export function registerDesktopTools(server: McpServer) {
     },
     annotations: { openWorldHint: true },
   }, handler(async ({ id, view_only, ttl_seconds }) => [
-    ok(await api("POST", `${m(id)}/desktop/stream`, { body: { viewOnly: view_only, ttlSeconds: ttl_seconds } })),
+    ok(await api("POST", `${await machinePath(id)}/desktop/stream`, { body: { viewOnly: view_only, ttlSeconds: ttl_seconds } })),
   ]));
 
   server.registerTool("desktop_revoke_streams", {
@@ -233,7 +232,7 @@ export function registerDesktopTools(server: McpServer) {
     inputSchema: { id: idArg },
     annotations: { destructiveHint: true, openWorldHint: true },
   }, handler(async ({ id }) => {
-    await api("DELETE", `${m(id)}/desktop/stream`);
+    await api("DELETE", `${await machinePath(id)}/desktop/stream`);
     return [ok("All stream links revoked.")];
   }));
 

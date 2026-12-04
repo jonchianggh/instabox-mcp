@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { api, confirmDelete, waitForOperation, type Operation } from "./instabox.js";
+import { api, confirmDelete, machinePath, waitForOperation, type Operation } from "./instabox.js";
 import { proxySelection, envSelection } from "./secrets.js";
 
 const text = (data: unknown) => ({
@@ -34,7 +34,7 @@ export function registerTools(server: McpServer) {
     handler(() => api("GET", "/v1/me")));
   server.registerTool("get_usage", { description: "Machine and snapshot counts, stored data, and account limits.", annotations: readOnly },
     handler(() => api("GET", "/v1/usage")));
-  server.registerTool("list_templates", { description: "Templates a machine can start from (e.g. universal, agent-browser), with their software.", annotations: readOnly },
+  server.registerTool("list_templates", { description: "Templates a machine can start from (e.g. agent-browser, android, universal), with their software.", annotations: readOnly },
     handler(() => api("GET", "/v1/templates")));
 
   // ---------- Machines
@@ -46,16 +46,16 @@ export function registerTools(server: McpServer) {
       cursor: z.string().optional().describe("nextCursor from the previous page"),
     },
     annotations: readOnly,
-  }, handler(({ metadata, limit, cursor }) => api("GET", "/v1/machines", { query: { metadata, limit, cursor } })));
+  }, handler(async ({ metadata, limit, cursor }) => api("GET", "/v1/machines", { query: { metadata, limit, cursor } })));
 
   server.registerTool("get_machine", { description: "Get one machine by ID or name.", inputSchema: { id: idArg }, annotations: readOnly },
-    handler(({ id }) => api("GET", m(id))));
+    handler(async ({ id }) => api("GET", m(id))));
 
   server.registerTool("create_machine", {
-    description: "Create a cloud Linux VM from a template (default: universal) or one of your snapshots.",
+    description: "Create a cloud Linux VM from a template (default: agent-browser) or one of your snapshots.",
     inputSchema: {
       name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("Lowercase letters, digits and -"),
-      templateId: z.string().optional().describe("e.g. universal or agent-browser; give this or snapshotId"),
+      templateId: z.string().optional().describe("e.g. agent-browser, android or universal (paid); omit both this and snapshotId for the default"),
       snapshotId: z.string().optional(),
       guestUser: z.string().optional().describe("Linux user inside (default: user)"),
       autoSuspendAfterSeconds: z.number().int().optional(),
@@ -67,7 +67,6 @@ export function registerTools(server: McpServer) {
     },
     annotations: { openWorldHint: true },
   }, handler(async ({ wait, ...body }) => {
-    if (!body.templateId && !body.snapshotId) body.templateId = "universal";
     return runOp("/v1/machines", wait, body);
   }));
 
@@ -75,7 +74,7 @@ export function registerTools(server: McpServer) {
     description: "Change a machine's idle auto-pause, or replace its labels ({} clears them).",
     inputSchema: { id: idArg, autoSuspendAfterSeconds: z.number().int().optional(), metadata: z.record(z.string(), z.string()).optional() },
     annotations: { idempotentHint: true, openWorldHint: true },
-  }, handler(({ id, ...body }) => api("PATCH", m(id), { body, idempotent: true })));
+  }, handler(async ({ id, ...body }) => api("PATCH", m(id), { body, idempotent: true })));
 
   server.registerTool("delete_machine", {
     description: "Delete a machine and all its files. Snapshots saved from it are kept. Irreversible.",
@@ -88,22 +87,22 @@ export function registerTools(server: McpServer) {
 
   // ---------- Lifecycle
   server.registerTool("start_machine", { description: "Boot a stopped machine (or resume a paused one).", inputSchema: { id: idArg, wait: waitArg }, annotations: { openWorldHint: true } },
-    handler(({ id, wait }) => runOp(`${m(id)}/start`, wait)));
+    handler(async ({ id, wait }) => runOp(`${await machinePath(id)}/start`, wait)));
   server.registerTool("pause_machine", { description: "Pause a running machine, keeping memory and running programs. Paused machines aren't billed for compute.", inputSchema: { id: idArg, wait: waitArg }, annotations: { openWorldHint: true } },
-    handler(({ id, wait }) => runOp(`${m(id)}/suspend`, wait)));
+    handler(async ({ id, wait }) => runOp(`${await machinePath(id)}/suspend`, wait)));
   server.registerTool("resume_machine", { description: "Resume a paused machine where it left off.", inputSchema: { id: idArg, wait: waitArg }, annotations: { openWorldHint: true } },
-    handler(({ id, wait }) => runOp(`${m(id)}/resume`, wait)));
+    handler(async ({ id, wait }) => runOp(`${await machinePath(id)}/resume`, wait)));
   server.registerTool("stop_machine", {
     description: "Shut a running machine down: programs end, files are kept. A paused machine can't be stopped.",
     inputSchema: { id: idArg, timeoutSeconds: z.number().int().min(0).max(600).optional().describe("Clean-shutdown grace period (default 60)"), wait: waitArg },
     annotations: { openWorldHint: true },
-  }, handler(({ id, wait, timeoutSeconds }) => runOp(`${m(id)}/stop`, wait, timeoutSeconds === undefined ? {} : { timeoutSeconds })));
+  }, handler(async ({ id, wait, timeoutSeconds }) => runOp(`${await machinePath(id)}/stop`, wait, timeoutSeconds === undefined ? {} : { timeoutSeconds })));
 
   server.registerTool("get_operation", {
     description: "Follow a create/start/stop/pause/resume/delete operation. Waits up to 25s for it to change.",
     inputSchema: { operationId: z.string() },
     annotations: readOnly,
-  }, handler(({ operationId }) => api("GET", `/v1/operations/${encodeURIComponent(operationId)}`, { query: { wait: "25s" } })));
+  }, handler(async ({ operationId }) => api("GET", `/v1/operations/${encodeURIComponent(operationId)}`, { query: { wait: "25s" } })));
 
   // ---------- Commands and files
   server.registerTool("run_command", {
@@ -122,12 +121,12 @@ export function registerTools(server: McpServer) {
     },
     annotations: { destructiveHint: true, openWorldHint: true },
   }, handler(async ({ id, cmd, background, ...rest }) => {
-    if (!background) return api("POST", `${m(id)}/exec`, { body: { cmd, ...rest } });
+    if (!background) return api("POST", `${await machinePath(id)}/exec`, { body: { cmd, ...rest } });
     const job = `job-${Date.now().toString(36)}`;
     const wrapper =
       `mkdir -p ~/.mcp-jobs; L=~/.mcp-jobs/${job}.log; ` +
       `nohup bash -lc "$MCP_CMD; echo \\"[exit \\$?]\\"" > "$L" 2>&1 < /dev/null & echo "{\\"job\\":\\"${job}\\",\\"pid\\":$!,\\"log\\":\\"$L\\"}"`;
-    const r = await api<{ stdout: string; stderr: string; exitCode: number }>("POST", `${m(id)}/exec`, {
+    const r = await api<{ stdout: string; stderr: string; exitCode: number }>("POST", `${await machinePath(id)}/exec`, {
       body: { cmd: wrapper, cwd: rest.cwd, envs: { ...(rest.envs ?? {}), MCP_CMD: cmd }, timeoutSeconds: 30 },
     });
     if (r.exitCode !== 0) return r;
@@ -139,8 +138,7 @@ export function registerTools(server: McpServer) {
     inputSchema: { id: idArg, path: z.string().default("/data/home").describe("Absolute path") },
     annotations: readOnly,
   }, handler(async ({ id, path }) => {
-    const machineId = id.startsWith("m_") ? id : (await api<{ id: string }>("GET", m(id))).id;
-    const data = await api<Record<string, unknown>>("GET", `${m(machineId)}/files`, { query: { path } });
+    const data = await api<Record<string, unknown>>("GET", `${await machinePath(id)}/files`, { query: { path } });
     if (data && Object.prototype.hasOwnProperty.call(data, "content")) {
       const { content, ...metadata } = data;
       return { ...metadata, text: content };
@@ -152,8 +150,8 @@ export function registerTools(server: McpServer) {
     description: "Create or overwrite a text file in a running machine (up to 1 MiB). Parent folders are created.",
     inputSchema: { id: idArg, path: z.string().describe("Absolute path, or relative to home"), content: z.string() },
     annotations: { destructiveHint: true, openWorldHint: true },
-  }, handler(({ id, path, content }) =>
-    api("POST", `${m(id)}/exec`, {
+  }, handler(async ({ id, path, content }) =>
+    api("POST", `${await machinePath(id)}/exec`, {
       body: { cmd: 'mkdir -p "$(dirname "$TARGET")" && cat > "$TARGET" && wc -c < "$TARGET"', envs: { TARGET: path }, stdin: content },
     })));
 
@@ -164,27 +162,27 @@ export function registerTools(server: McpServer) {
     description: "Save a machine (installed software and /data) as a snapshot to start new machines from.",
     inputSchema: { id: idArg, name: z.string(), description: z.string().optional(), rootOnly: z.boolean().optional().describe("Software only, empty home") },
     annotations: { openWorldHint: true },
-  }, handler(({ id, ...body }) => api("POST", `${m(id)}/snapshots`, { body, idempotent: true })));
+  }, handler(async ({ id, ...body }) => api("POST", `${await machinePath(id)}/snapshots`, { body, idempotent: true })));
   server.registerTool("delete_snapshot", { description: "Delete a snapshot. Irreversible.", inputSchema: { snapshotId: z.string().describe("Snapshot ID (sn_...)") }, annotations: destructive },
-    handler(({ snapshotId }) => api("DELETE", `/v1/snapshots/${encodeURIComponent(snapshotId)}`, { idempotent: true, headers: confirmDelete(snapshotId) })));
+    handler(async ({ snapshotId }) => api("DELETE", `/v1/snapshots/${encodeURIComponent(snapshotId)}`, { idempotent: true, headers: confirmDelete(snapshotId) })));
 
   // ---------- Public ports
   server.registerTool("publish_port", {
     description: "Give a port in the machine a public HTTPS URL. Anyone with the URL can reach it until unpublished.",
     inputSchema: { id: idArg, port: z.number().int().min(1).max(65535), name: z.string().optional() },
     annotations: { openWorldHint: true },
-  }, handler(({ id, ...body }) => api("POST", `${m(id)}/ports`, { body })));
+  }, handler(async ({ id, ...body }) => api("POST", `${await machinePath(id)}/ports`, { body })));
   server.registerTool("list_ports", {
     description: "List public ports for one machine, or for all machines when no id is given.",
     inputSchema: { id: idArg.optional() },
     annotations: readOnly,
-  }, handler(({ id }) => api("GET", id ? `${m(id)}/ports` : "/v1/ports")));
+  }, handler(async ({ id }) => api("GET", id ? `${await machinePath(id)}/ports` : "/v1/ports")));
   server.registerTool("unpublish_port", {
     description: "Remove a port's public URL. The server in the machine keeps running.",
     inputSchema: { id: idArg, port: z.number().int() },
     annotations: destructive,
   }, handler(async ({ id, port }) => {
-    await api("DELETE", `${m(id)}/ports/${port}`);
+    await api("DELETE", `${await machinePath(id)}/ports/${port}`);
     return `Port ${port} unpublished.`;
   }));
 }
